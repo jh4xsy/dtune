@@ -26,7 +26,7 @@ end
 def get_spec(name)
 
   sat_nam = ""
-  k2 = 0
+  sum = 0
   down = 0
 
   f = open("Doppler.SQF", "r")
@@ -34,11 +34,11 @@ def get_spec(name)
   while f.gets
     raw = $_.split(",")
     if raw[0] !~ /;/                    # skip comment 
-      k2tmp = raw[1].to_i + raw[2].to_i
+      sum_tmp = raw[1].to_i + raw[2].to_i
       if raw[3] == "USB"                # search linear transponder
         if raw[0] == name               # search target satellite
           sat_nam = raw[0]
-          k2 = k2tmp.to_f / 1000.0      # calc up_freq+down_freq
+          sum = sum_tmp.to_f / 1000.0   # calc up_freq+down_freq
           down = raw[1].to_i            # get downlink freq
           break
         end
@@ -48,7 +48,7 @@ def get_spec(name)
 
   f.close
 
-  return sat_nam, k2, down
+  return sat_nam, sum, down
 
 end
 
@@ -77,7 +77,7 @@ end
 # Sets up the RIG with provided settings
 def setup_rig(rig, down_freq)
 
-  rig.puts("S 0 Sub\n")
+  rig.puts("U SATMODE 1\n")
   rig.gets
 
   rig.puts("V Main\n")
@@ -104,7 +104,7 @@ if ARGV.empty?
   exit
 end
 
-sat_nam, k2, down = get_spec(ARGV[0])
+sat_nam, sum, down = get_spec(ARGV[0])
 
 if sat_nam.empty?
   printf("Satellite %s was NOT FOUND!\n", ARGV[0])
@@ -176,7 +176,7 @@ while 1
   printf("RIG down=%f\t", down)
   printf("SAT down=%f\n", sat_down)
 
-  sat_up  = k2 - sat_down
+  sat_up  = sum - sat_down
   sat_up += calibr_freq
 
   up = sat_up - calc_doppler(sat_up, doppler)
@@ -236,7 +236,7 @@ end
 
 # --- setup RIG
 
-rig.printf("S 0 VFOA\n")
+rig.puts("U SATMODE 0\n")
 res = rig.gets()
 
 rig.close()
