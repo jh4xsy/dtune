@@ -1,6 +1,6 @@
 #!/usr/bin/ruby
 #
-# dtune.rb by JH4XSY/1 2024
+# dtune.rb by JH4XSY/1 2026
 #
 
 require 'socket'
@@ -11,20 +11,17 @@ PORTP = '1210'          # predict:server port
 PORTR = '4533'          # rigctld:port
 HOST  = 'localhost'
 DEFAULT_MODE = "CW"     # CW is default!, because I love CW!!
+track_mode = "RX"       # RX fixed is default
 
 # Calculate Doppler shift
 def calc_doppler(freq, doppler)
-
   shift_freq = doppler.to_f * freq / 100000.0
   val = shift_freq / 1000.0
-
   return val
-
 end
 
 # Read satellite specification from Doppler.SQF
 def get_spec(name)
-
   sat_nam = ""
   sum = 0
   down = 0
@@ -33,7 +30,7 @@ def get_spec(name)
 
   while f.gets
     raw = $_.split(",")
-    if raw[0] !~ /;/                    # skip comment 
+    if raw[0] !~ /;/                    # skip comment
       sum_tmp = raw[1].to_i + raw[2].to_i
       if raw[3] == "USB"                # search linear transponder
         if raw[0] == name               # search target satellite
@@ -49,34 +46,31 @@ def get_spec(name)
   f.close
 
   return sat_nam, sum, down
-
 end
 
 # Get calibration FREQ. of the sat:$name from Calibr.dat
 def get_calibr_freq(name)
-
   f = open("Calibr.dat", "r")
-
   calibr_freq = 0
 
   while f.gets
     raw = $_.split(",")
-    if raw[0] !~ /;/                    # skip comment 
-      if raw[0] == name                	# search target satellite
+    if raw[0] !~ /;/                    # skip comment
+      if raw[0] == name                 # search target satellite
         tmp = raw[1].to_f
-        calibr_freq = tmp / 1000.0      # convert to MHz 
+        calibr_freq = tmp / 1000.0      # convert to MHz
         break
       end
     end
   end
 
-  return calibr_freq
+  f.close
 
+  return calibr_freq
 end
 
 # Sets up the RIG with provided settings
 def setup_rig(rig, down_freq)
-
   rig.puts("U SATMODE 1\n")
   rig.gets
 
@@ -93,9 +87,7 @@ def setup_rig(rig, down_freq)
   rig.gets
   rig.puts("L AF 0\n")
   rig.gets
-
 end
-
 
 # -*-*- MAIN PART -*-*-
 
@@ -111,43 +103,31 @@ if sat_nam.empty?
   exit
 end
 
-down_old = down/1000
+down_old = down / 1000
+up_old = 0
 
 calibr_freq = get_calibr_freq(ARGV[0])
 printf("Calibr_freq = %f\n", calibr_freq)
 
 # --- setup RIG
-
 rig = TCPSocket.open(HOST, PORTR)
 setup_rig(rig, down)
 mode = DEFAULT_MODE
 
+user_cmd = ""
+
 while 1
 
-  # --- READ DOWN FREQ.
-
-  rig.printf("V Main\n")
-  res = rig.gets
-  sleep 0.1                   # wait VFO SELECTION
-
-  rig.printf("f\n")
-  res = rig.gets
-  
-  down = res.to_f / 1000000
-
-  # --- CHECK DOWN FREQ.
-  if ( down.to_i != down_old.to_i)
-     print "*"
-     down = down_old          # discard MAIN VFO FREQ
+  if user_cmd == "x"                 # eX)chane RX/TX fixed mode
+    track_mode = (track_mode == "RX") ? "TX" : "RX"
   end
 
   # --- CONNECT PREDICT SERVER
-
   udp = UDPSocket.open
   udp.bind(HOST, 0)
 
-  cmd = sprintf("GET_DOPPLER %s", sat_nam)
-  udp.send(cmd, 0, HOST, PORTP)
+  udp_cmd = sprintf("GET_DOPPLER %s", sat_nam)
+  udp.send(udp_cmd, 0, HOST, PORTP)
 
   begin
     doppler = udp.recv(100, 0)
@@ -156,86 +136,128 @@ while 1
     exit
   end
 
-  printf("doppler=%f\n", doppler.to_f/10**6)
+  printf("doppler=%f\n", doppler.to_f / 10**6)
 
-  cmd = sprintf("GET_TLE %s", sat_nam)
-  udp.send(cmd, 0, HOST, PORTP)
+  udp_cmd = sprintf("GET_TLE %s", sat_nam)
+  udp.send(udp_cmd, 0, HOST, PORTP)
 
   res = udp.recv(100, 0)
   unless res.include?(sat_nam)
-    printf("NO TLE in PREDICT servere\n")
+    printf("NO TLE in PREDICT server\n")
     break
   end
 
   udp.close
 
-  # --- CALC UP/DOWN FREQ
+  # --- READ FREQ & CALC DOPPLER & SET RIG
+  if track_mode == "RX"
+    # 【RX-fixed】
+    rig.printf("V Main\n")
+    res = rig.gets
+    sleep 0.1                   # wait VFO SELECTION
 
-  sat_down = down - calc_doppler(down, doppler)
+    rig.printf("f\n")
+    res = rig.gets
+    down = res.to_f / 1000000
 
-  printf("RIG down=%f\t", down)
-  printf("SAT down=%f\n", sat_down)
+    # --- CHECK DOWN FREQ.
+    if (down_old > 0 && down.to_i != down_old.to_i)
+      print "*"
+      down = down_old           # discard MAIN VFO FREQ
+    end
 
-  sat_up  = sum - sat_down
-  sat_up += calibr_freq
+    sat_down = down - calc_doppler(down, doppler)
+    sat_up   = sum - sat_down + calibr_freq
+    up       = sat_up - calc_doppler(sat_up, doppler)
 
-  up = sat_up - calc_doppler(sat_up, doppler)
+    printf("* RIG down=%f\tSAT down=%f\n", down, sat_down)
+    printf("  RIG up  =%f\tSAT up  =%f\n", up, sat_up)
 
-  printf("RIG up  =%f\t", up)
-  printf("SAT up  =%f\n", sat_up)
+    rig.printf("V Sub\n")
+    res = rig.gets
+    rig.printf("F %9.0f\n", up * 1000000)
+    res = rig.gets
 
-  # --- SET UP FREQ.
+    down_old = down             # KEEP DOWN FREQ
 
-  rig.printf("V Sub\n")
-  res = rig.gets
-  rig.printf("F %9.0f\n", up * 1000000)
-  res = rig.gets
+  else
+    # 【TX fixed】
+    rig.printf("V Sub\n")
+    res = rig.gets
+    sleep 0.1                   # wait VFO SELECTION
+
+    rig.printf("f\n")
+    res = rig.gets
+    up = res.to_f / 1000000
+
+    # --- CHECK UP FREQ.
+    if (up_old > 0 && up.to_i != up_old.to_i)
+      print "*"
+      up = up_old               # discard SUB VFO FREQ
+    end
+
+    sat_up   = up + calc_doppler(up, doppler)
+    sat_down = sum - sat_up + calibr_freq
+    down     = sat_down + calc_doppler(sat_down, doppler)
+
+    printf("  RIG down=%f\tSAT down=%f\n", down, sat_down)
+    printf("* RIG up  =%f\tSAT up  =%f\n", up, sat_up)
+
+    rig.printf("V Main\n")
+    res = rig.gets
+    rig.printf("F %9.0f\n", down * 1000000)
+    res = rig.gets
+
+    up_old = up                 # KEEP UP FREQ
+
+  end
 
   # --- WAIT KEY-INPUT
-
   rig.printf("V Main\n")
   res = rig.gets()
 
-  printf(". ")
-  cmd = STDIN.gets.chop
+  printf("(%s) . ", track_mode == "RX" ? "RX" : "TX")
+  user_cmd = STDIN.gets.chop
 
-  if cmd == "u" then           # U)pdate calibr_freq
-    rig.printf("V Sub\n")
-    res = rig.gets
-    rig.printf("f\n")
-    res = rig.gets
-
-    up2 = res.to_f / 1000000
-
-    calibr_freq += up2 - up
+  if user_cmd == "u" then           # U)pdate calibr_freq
+    if track_mode == "RX"
+      rig.printf("V Sub\n")
+      res = rig.gets
+      rig.printf("f\n")
+      res = rig.gets
+      up2 = res.to_f / 1000000
+      calibr_freq += up2 - up
+    else
+      rig.printf("V Main\n")
+      res = rig.gets
+      rig.printf("f\n")
+      res = rig.gets
+      down2 = res.to_f / 1000000
+      calibr_freq += down2 - down
+    end
     printf("Calibr_freq = %f\n", calibr_freq)
 
     f = open("Calibr.csv", "a") # record in file
     f.printf("%s,%f,%s\n", sat_nam, calibr_freq, Time.now.utc)
     f.close
-
   end
 
-  if cmd == "m" then           # M)ode change on TX VFO
+  if user_cmd == "m" then           # M)ode change on TX VFO
     rig.printf("V Sub\n")
     res = rig.gets
-
     mode = (mode == "CW") ? "SSB" : "CW"
     puts "mode: #{mode}"
     rig.puts("M #{(mode == "CW") ? "CW" : "LSB"} 0\n")
     rig.gets
   end
 
-  if cmd == "q" then          # Q)uit
+  if user_cmd == "q" then          # Q)uit
     break
-  end  
-
-  down_old = down             # KEEP DOWN FREQ 
+  end
 
 end
 
 # --- setup RIG
-
 rig.puts("U SATMODE 0\n")
 res = rig.gets()
 
